@@ -490,7 +490,7 @@ public sealed class MainForm : Form
             ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
             GridColor = Theme.GridDivider,
             EnableHeadersVisualStyles = false,
-            EditMode = DataGridViewEditMode.EditOnEnter,
+            EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2,
             AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None,
             ColumnHeadersHeight = Ui.S(34),
             ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
@@ -549,6 +549,12 @@ public sealed class MainForm : Form
         grid.CellValueChanged += (_, _) => { if (!_loading) SetDirty(true); };
         grid.RowsAdded += (_, _) => { if (!_loading) SetDirty(true); };
         grid.RowsRemoved += (_, _) => { if (!_loading) SetDirty(true); };
+        // 文字列单击只选中，双击 / F2 / 直接打字才进入编辑；动作列单击就展开下拉，符合下拉框的直觉。
+        grid.CellClick += (_, e) =>
+        {
+            if (e.RowIndex < 0 || grid.IsCurrentCellInEditMode) return;
+            if (grid.Columns[e.ColumnIndex] is DataGridViewComboBoxColumn) grid.BeginEdit(true);
+        };
         grid.CurrentCellDirtyStateChanged += (_, _) =>
         {
             if (grid.IsCurrentCellDirty && grid.CurrentCell is DataGridViewComboBoxCell)
