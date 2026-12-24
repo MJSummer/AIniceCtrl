@@ -25,3 +25,6 @@ desktop.ini
 Config.txt
 logs/
 *.log
+
+# 只在本机保留的交接文档，不对外公开
+AGENTS.md
