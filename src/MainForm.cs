@@ -10,7 +10,7 @@ public sealed class MainForm : Form
 {
     private const string HkcuRunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string HkcuRunValue = "AIniceCtrl";
-    private const string AppVersion = "v1.0.1";
+    private const string AppVersion = "v1.0.2";
     private const string RuleHelpText =
         "A1–A5 仅用于演示配置格式，不是需要保留的实际规则。\r\n\r\n" +
         "控制锁屏：A1:B1:C1:D1:E1:F1\r\n" +

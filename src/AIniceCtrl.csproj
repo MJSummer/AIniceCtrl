@@ -9,7 +9,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>AIniceCtrl</AssemblyName>
     <RootNamespace>AIniceCtrl</RootNamespace>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <Product>AIniceCtrl</Product>
     <AssemblyTitle>AIniceCtrl 米家控制电脑</AssemblyTitle>
     <ApplicationManifest>app.manifest</ApplicationManifest>
