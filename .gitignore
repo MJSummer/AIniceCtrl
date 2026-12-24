@@ -26,5 +26,8 @@ Config.txt
 logs/
 *.log
 
+# 自检报告（本地跑 --selftest 时落在仓库根目录）
+selftest.txt
+
 # 只在本机保留的交接文档，不对外公开
 AGENTS.md

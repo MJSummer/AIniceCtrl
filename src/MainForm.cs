@@ -2,15 +2,12 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Text;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 namespace AIniceCtrl;
 
 public sealed class MainForm : Form
 {
-    private const string HkcuRunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string HkcuRunValue = "AIniceCtrl";
-    private const string AppVersion = "v1.0.2";
+    private const string AppVersion = "v1.0.3";
     private const string RuleHelpText =
         "A1–A5 仅用于演示配置格式，不是需要保留的实际规则。\r\n\r\n" +
         "控制锁屏：A1:B1:C1:D1:E1:F1\r\n" +
@@ -32,14 +29,20 @@ public sealed class MainForm : Form
     // 状态卡
     private Label _lblBigState;
     private FlatButton _btnPause;
-    private FlatButton _btnDiagnostics;
+    private FlatButton _btnExit;
 
     // 服务卡
     private Label _lblInstalled;
     private FlatButton _btnInstall;
     private FlatButton _btnUninstall;
+
+    // 日志卡标题栏
     private FlatButton _btnLogs;
-    private FlatButton _btnExit;
+    private FlatButton _btnDiagnostics;
+
+    // 启动卡
+    private ToggleSwitch _swAutoStart;
+    private ToggleSwitch _swSilent;
 
     // 规则卡
     private Label _lblRuleCount;
@@ -71,6 +74,10 @@ public sealed class MainForm : Form
     private volatile bool _exiting;
     private string _lastLogText = "";
 
+    // 点过“更新服务”之后等副本换成当前构建，成功后标题显示“已更新”
+    private DateTime _updateRequestedUntil = DateTime.MinValue;
+    private bool _updated;
+
     public MainForm(bool startHidden, bool runtime = true)
     {
         _startHidden = startHidden;
@@ -84,6 +91,10 @@ public sealed class MainForm : Form
         LoadRulesToGrid();
         RefreshStatus();
         RefreshLog();
+
+        // 有 Run 项但路径/静默标记不对时按当前设置重写；没开就完全不碰注册表
+        if (runtime) AutoStart.Repair();
+        LoadAutoStartSwitches();
 
         if (!runtime) return; // 仅渲染界面位图（--render-ui），不启动监听/托盘
 
@@ -144,6 +155,23 @@ public sealed class MainForm : Form
         return b;
     }
 
+    /// <summary>卡片标题栏右侧的小按钮：比内容区按钮矮一档，用在 34 高的标题行里。</summary>
+    private static FlatButton MakeHeaderButton(string text, Action onClick)
+    {
+        var b = new FlatButton
+        {
+            Text = text,
+            Font = Ui.Small,
+            Height = Ui.S(24),
+            AutoSize = false,
+            Margin = new Padding(0, 0, Ui.S(8), 0),
+        };
+        b.Width = TextRenderer.MeasureText(text, Ui.Small).Width + Ui.S(20);
+        b.MinimumSize = new Size(b.Width, Ui.S(24));
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
     private static FlowLayoutPanel CenteredRow(params Control[] controls)
     {
         var row = new FlowLayoutPanel
@@ -175,6 +203,40 @@ public sealed class MainForm : Form
             Anchor = AnchorStyles.Left,
             Margin = Ui.Pad(14, 0, 0, 0),
         };
+    }
+
+    /// <summary>启动卡的一行：“标签 + 右侧开关”两列，标签占满、开关靠右并垂直居中。</summary>
+    private static Control MakeSwitchRow(string text, ToggleSwitch toggle)
+    {
+        var row = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Theme.CardBg,
+            Margin = new Padding(0),
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var label = new Label
+        {
+            Text = text,
+            Font = Ui.Body,
+            ForeColor = Theme.TextPrimary,
+            BackColor = Theme.CardBg,
+            AutoSize = false,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = Ui.Pad(14, 0, 8, 0),
+        };
+
+        toggle.Anchor = AnchorStyles.Right;
+        toggle.Margin = Ui.Pad(0, 0, 14, 0);
+
+        row.Controls.Add(label, 0, 0);
+        row.Controls.Add(toggle, 1, 0);
+        return row;
     }
 
     private static Panel MakeDivider()
@@ -209,12 +271,14 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             BackColor = Theme.PageBg,
             Padding = Ui.Pad(16),
-            ColumnCount = 3,
+            ColumnCount = 4,
             RowCount = 2,
         };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        // 上排四张卡：状态 / 服务 / 启动 / 规则（规则跨两行），下行日志跨前三列
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 18f));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 18f));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44f));
         // 上排两张卡按内容收紧（状态卡 164、服务卡 160 逻辑像素），把高度让给下方日志卡。
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, Ui.S(186)));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
@@ -241,17 +305,13 @@ public sealed class MainForm : Form
         };
         _btnPause = MakeButton("暂停监听", 96);
         _btnPause.Click += (_, _) => TogglePause();
-        _btnDiagnostics = MakeButton("开始诊断", 96);
-        _btnDiagnostics.Click += (_, _) => ShowDiagnostics();
-        var statusBtns = CenteredRow(_btnPause, _btnDiagnostics);
+        var statusBtns = CenteredRow(_btnPause);
         statusBtns.Margin = new Padding(0);
 
-        _btnLogs = MakeButton("日志配置", 96);
-        _btnLogs.Click += (_, _) => OpenLogs();
         _btnExit = MakeButton("退出程序", 96);
         _btnExit.Click += (_, _) => ExitClick();
         _btnExit.LostFocus += (_, _) => ResetExitArmed();
-        var exitBtns = CenteredRow(_btnLogs, _btnExit);
+        var exitBtns = CenteredRow(_btnExit);
         exitBtns.Margin = new Padding(0);
 
         st.Controls.Add(_lblBigState, 0, 0);
@@ -279,20 +339,59 @@ public sealed class MainForm : Form
             Margin = new Padding(0),
         };
 
-        _btnInstall = MakeButton("安装 / 更新服务");
-        _btnInstall.Dock = DockStyle.Fill;
-        _btnInstall.Margin = Ui.Pad(0, 4, 0, 4);
+        // 与状态卡的“退出程序”同宽（MakeButton 的最小宽度同为 96），不再横向拉满
+        _btnInstall = MakeButton("安装服务", 96);
+        _btnInstall.Anchor = AnchorStyles.None;
+        _btnInstall.Margin = new Padding(0);
         _btnInstall.Click += (_, _) => InstallClick();
 
-        _btnUninstall = MakeButton("卸载服务");
-        _btnUninstall.Dock = DockStyle.Fill;
-        _btnUninstall.Margin = Ui.Pad(0, 4, 0, 4);
+        _btnUninstall = MakeButton("卸载服务", 96);
+        _btnUninstall.Anchor = AnchorStyles.None;
+        _btnUninstall.Margin = new Padding(0);
         _btnUninstall.Click += (_, _) => UninstallClick();
 
         sv.Controls.Add(_lblInstalled, 0, 0);
         sv.Controls.Add(_btnInstall, 0, 1);
         sv.Controls.Add(_btnUninstall, 0, 2);
         svcCard.Controls.Add(sv);
+
+        // ---------- 中右 · 启动卡 ----------
+        var bootCard = new CardPanel { Dock = DockStyle.Fill, Margin = Ui.Pad(0, 0, 12, 12) };
+        // 行高与状态卡 / 服务卡保持一致（52/40/40/Percent），下面两个开关行才能和
+        // “暂停监听 / 退出程序”“安装服务 / 卸载服务”逐行水平对齐。
+        var bt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Theme.CardBg, Margin = new Padding(0) };
+        bt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bt.RowStyles.Add(new RowStyle(SizeType.Absolute, Ui.S(52)));
+        bt.RowStyles.Add(new RowStyle(SizeType.Absolute, Ui.S(40)));
+        bt.RowStyles.Add(new RowStyle(SizeType.Absolute, Ui.S(40)));
+        bt.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+        _swAutoStart = new ToggleSwitch();
+        _swAutoStart.Toggled += (_, _) => OnAutoStartToggled();
+        _swSilent = new ToggleSwitch();
+        _swSilent.Toggled += (_, _) => OnSilentToggled();
+
+        // 标题和分割线一起塞进第一行，不额外占行高
+        var btHead = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 1,
+            RowCount = 2,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Theme.CardBg,
+            Margin = new Padding(0),
+        };
+        btHead.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        btHead.RowStyles.Add(new RowStyle(SizeType.Absolute, Ui.S(34)));
+        btHead.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        btHead.Controls.Add(MakeCardTitle("启动"), 0, 0);
+        btHead.Controls.Add(MakeDivider(), 0, 1);
+
+        bt.Controls.Add(btHead, 0, 0);
+        bt.Controls.Add(MakeSwitchRow("开机自启", _swAutoStart), 0, 1);
+        bt.Controls.Add(MakeSwitchRow("静默自启", _swSilent), 0, 2);
+        bootCard.Controls.Add(bt);
 
         // ---------- 右 · 规则卡（跨两行） ----------
         var rulesCard = new CardPanel { Dock = DockStyle.Fill, Margin = new Padding(0) };
@@ -391,10 +490,27 @@ public sealed class MainForm : Form
         lt.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         lt.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var logHeader = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.CardBg, Margin = new Padding(0) };
+        // 标题栏右侧放两个入口按钮：日志配置、开始诊断
+        _btnLogs = MakeHeaderButton("日志配置", OpenLogs);
+        _btnDiagnostics = MakeHeaderButton("开始诊断", ShowDiagnostics);
+        var logTools = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight,
+            Anchor = AnchorStyles.Right,
+            BackColor = Theme.CardBg,
+            Margin = Ui.Pad(0, 0, 14, 0),
+        };
+        logTools.Controls.AddRange(new Control[] { _btnLogs, _btnDiagnostics });
+
+        var logHeader = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Theme.CardBg, Margin = new Padding(0) };
         logHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         logHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        logHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         logHeader.Controls.Add(MakeCardTitle("日志"), 0, 0);
+        logHeader.Controls.Add(logTools, 2, 0);
 
         var logBody = new Panel
         {
@@ -440,10 +556,11 @@ public sealed class MainForm : Form
 
         root.Controls.Add(statusCard, 0, 0);
         root.Controls.Add(svcCard, 1, 0);
-        root.Controls.Add(rulesCard, 2, 0);
+        root.Controls.Add(bootCard, 2, 0);
+        root.Controls.Add(rulesCard, 3, 0);
         root.SetRowSpan(rulesCard, 2);
         root.Controls.Add(logCard, 0, 1);
-        root.SetColumnSpan(logCard, 2);
+        root.SetColumnSpan(logCard, 3);
 
         Controls.Add(root);
     }
@@ -585,11 +702,38 @@ public sealed class MainForm : Form
 
     private void RefreshStatus()
     {
-        var st = ServiceCtl.QueryState(out _);
+        var svc = ServiceCtl.QueryUiState();
 
-        // 中间卡的大字直接反映系统服务是否在跑（取消原来的"已安装/未安装"）。
-        string instText = st == ServiceState.Running ? "运行中" : "未运行";
+        // 点过“更新服务”且副本已换成当前构建：标题先显示“已更新”，并一直保持，
+        // 直到 exe 重启或状态再次变化（比如服务被停掉，会变回“需安装”）。
+        if (DateTime.UtcNow < _updateRequestedUntil && svc == ServiceUiState.Installed)
+        {
+            _updated = true;
+            _updateRequestedUntil = DateTime.MinValue;
+        }
+        if (svc != ServiceUiState.Installed) _updated = false;
+
+        // 服务卡三态：需安装 / 已安装 / 需更新。服务崩了、被手动停掉、开机自启失败
+        // 都归到“需安装”，因为重跑一次安装流水线就能修好；仅当在跑且副本是同一构建才算“已安装”。
+        string instText = _updated
+            ? "已更新"
+            : svc switch
+            {
+                ServiceUiState.NeedUpdate => "需更新",
+                ServiceUiState.Installed => "已安装",
+                _ => "需安装",
+            };
         if (_lblInstalled.Text != instText) _lblInstalled.Text = instText;
+
+        // 主按钮跟随状态：需安装→安装服务，需更新→更新服务，已安装时没有可做的事，置灰
+        string installText = svc == ServiceUiState.NeedUpdate ? "更新服务" : "安装服务";
+        if (_btnInstall.Text != installText) _btnInstall.Text = installText;
+        bool canInstall = svc != ServiceUiState.Installed;
+        if (_btnInstall.Enabled != canInstall) _btnInstall.Enabled = canInstall;
+
+        // 卸载只在服务确实存在时可用
+        bool canUninstall = svc != ServiceUiState.NeedInstall;
+        if (_btnUninstall.Enabled != canUninstall) _btnUninstall.Enabled = canUninstall;
 
         string us = _engine.Status;
         string big;
@@ -630,6 +774,16 @@ public sealed class MainForm : Form
             _logScrollBar?.Sync();
         }
         catch { }
+    }
+
+    /// <summary>每次呼出窗口都把日志对齐到最底部（文本没变化时 RefreshLog 会提前返回，不会滚动）。</summary>
+    private void ScrollLogToBottom()
+    {
+        if (_txtLog == null || _txtLog.IsDisposed) return;
+        _txtLog.SelectionStart = _txtLog.TextLength;
+        _txtLog.SelectionLength = 0;
+        _txtLog.ScrollToCaret();
+        _logScrollBar?.Sync();
     }
 
     private static string ReadTail(string path, int maxLines)
@@ -861,12 +1015,19 @@ public sealed class MainForm : Form
 
     private void InstallClick()
     {
-        var ans = MessageBox.Show(this, "确定安装或更新自启服务？", "安装 / 更新服务",
+        bool update = ServiceCtl.QueryUiState() == ServiceUiState.NeedUpdate;
+        var ans = MessageBox.Show(this,
+            update ? "确定更新自启服务？" : "确定安装自启服务？",
+            update ? "更新服务" : "安装服务",
             MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (ans != DialogResult.Yes) return;
 
-        try { SetHkcuAutoStart(); }
-        catch (Exception ex) { Log.Error("设置登录自启失败", ex); }
+        if (update)
+        {
+            // 等安装进程把副本换成当前构建，成功后标题显示“已更新”（10 分钟内有效）
+            _updateRequestedUntil = DateTime.UtcNow.AddMinutes(10);
+            _updated = false;
+        }
 
         StartElevated("--install");
     }
@@ -876,9 +1037,6 @@ public sealed class MainForm : Form
         var ans = MessageBox.Show(this, "确定卸载自启服务？", "卸载服务",
             MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (ans != DialogResult.Yes) return;
-
-        try { RemoveHkcuAutoStart(); }
-        catch (Exception ex) { Log.Error("移除登录自启失败", ex); }
 
         StartElevated("--uninstall");
     }
@@ -903,16 +1061,28 @@ public sealed class MainForm : Form
         }
     }
 
-    private static void SetHkcuAutoStart()
+    // ---------------- 启动开关 ----------------
+
+    private void LoadAutoStartSwitches()
     {
-        using var key = Registry.CurrentUser.OpenSubKey(HkcuRunPath, true);
-        key?.SetValue(HkcuRunValue, $"\"{AppPaths.ExePath}\" --tray");
+        // IsOn 的 setter 不触发 Toggled，所以这里不需要额外的加载保护
+        _swAutoStart.IsOn = AutoStart.Enabled;
+        _swSilent.IsOn = AutoStart.Silent;
+        _swSilent.Enabled = _swAutoStart.IsOn;
     }
 
-    private static void RemoveHkcuAutoStart()
+    private void OnAutoStartToggled()
     {
-        using var key = Registry.CurrentUser.OpenSubKey(HkcuRunPath, true);
-        key?.DeleteValue(HkcuRunValue, false);
+        AutoStart.Apply(_swAutoStart.IsOn, _swSilent.IsOn);
+        // 只改可用性：不清空静默设置，也不移动它的开关位置
+        _swSilent.Enabled = _swAutoStart.IsOn;
+        Log.Info(_swAutoStart.IsOn ? "已开启开机自启" : "已关闭开机自启");
+    }
+
+    private void OnSilentToggled()
+    {
+        AutoStart.SetSilent(_swSilent.IsOn);
+        Log.Info(_swSilent.IsOn ? "已开启静默自启" : "已关闭静默自启");
     }
 
     private void OpenLogs()
@@ -981,6 +1151,7 @@ public sealed class MainForm : Form
         BringToFront();
         RefreshStatus();
         RefreshLog();
+        ScrollLogToBottom();
     }
 
     private void ExitApp()
@@ -997,6 +1168,7 @@ public sealed class MainForm : Form
         base.OnShown(e);
         RefreshStatus();
         RefreshLog();
+        ScrollLogToBottom();
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

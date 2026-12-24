@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-selftest:
+    name: 构建 + 自检
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # csproj 里已固定 RuntimeIdentifier/SelfContained/PublishSingleFile，
+      # 这里一次 publish 同时完成编译与单文件打包，不需要再单独 build。
+      - name: 编译并发布单文件
+        run: dotnet publish src/AIniceCtrl.csproj -c Release -o publish
+
+      # 程序是 WinExe，直接用 & 调用不会等它结束，必须 Start-Process -Wait 才能拿到退出码。
+      # SelfTest.Run 约定：全绿返回 0，任一失败返回 1。
+      - name: 运行内置自检
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'publish\AIniceCtrl.exe'
+          $p = Start-Process -FilePath $exe -ArgumentList '--selftest', 'selftest.txt' -Wait -PassThru
+          if (Test-Path 'selftest.txt') { Get-Content 'selftest.txt' }
+          if ($p.ExitCode -ne 0) { throw "自检未通过，退出码 $($p.ExitCode)" }
+
+      - name: 上传自检报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-report
+          path: selftest.txt
+          if-no-files-found: warn

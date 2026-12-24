@@ -65,7 +65,8 @@ if (Test-Path $dataDir) {
 $config = Join-Path $dataDir 'Config.txt'
 if (Test-Path $config) {
     Line '--- Config.txt ---'
-    Get-Content $config | Write-Output
+    # 程序的配置与日志都是 UTF-8；Windows PowerShell 5.1 默认按 ANSI(GBK) 读无 BOM 文件，会出乱码
+    Get-Content $config -Encoding UTF8 | Write-Output
 } else {
     Line "Config.txt 不存在：$config"
 }
@@ -73,7 +74,7 @@ if (Test-Path $config) {
 Head '7. 服务日志（%ProgramData%\AIniceCtrl\logs\service.log 最后 15 行）'
 $svcLog = Join-Path $env:ProgramData 'AIniceCtrl\logs\service.log'
 if (Test-Path $svcLog) {
-    Get-Content $svcLog -Tail 15 | Write-Output
+    Get-Content $svcLog -Tail 15 -Encoding UTF8 | Write-Output
 } else {
     Line "日志不存在：$svcLog"
 }
@@ -81,7 +82,7 @@ if (Test-Path $svcLog) {
 Head '8. 用户日志（%LOCALAPPDATA%\AIniceCtrl\logs\user.log 最后 15 行）'
 $usrLog = Join-Path $dataDir 'logs\user.log'
 if (Test-Path $usrLog) {
-    Get-Content $usrLog -Tail 15 | Write-Output
+    Get-Content $usrLog -Tail 15 -Encoding UTF8 | Write-Output
 } else {
     Line "日志不存在：$usrLog"
 }

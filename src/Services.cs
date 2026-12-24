@@ -15,6 +15,14 @@ public enum ServiceState
     Unknown,
 }
 
+/// <summary>界面展示用的服务三态：没装或没在跑都算“需安装”，副本与当前程序不是同一构建算“需更新”。</summary>
+public enum ServiceUiState
+{
+    NeedInstall,
+    Installed,
+    NeedUpdate,
+}
+
 internal static class ServiceNative
 {
     public const uint SC_MANAGER_CONNECT = 0x0001;
@@ -322,6 +330,44 @@ public static class ServiceCtl
             ServiceNative.CloseServiceHandle(scm);
         }
     }
+
+    /// <summary>
+    /// 界面用的三态判断。<see cref="ServiceState.NotInstalled"/>、以及“装了但没在跑”
+    /// （被手动停掉、崩溃重启次数用尽、开机自启失败）都归到 NeedInstall，
+    /// 因为重跑一次安装流水线就能修好；只有服务在跑且副本是同一构建才算已安装。
+    /// </summary>
+    public static ServiceUiState QueryUiState()
+    {
+        var st = QueryState(out _);
+        if (st == ServiceState.NotInstalled || st == ServiceState.Unknown) return ServiceUiState.NeedInstall;
+
+        // 服务记录在，但系统目录里那份副本不是当前这份程序 → 提示更新
+        if (!IsSameBuild(InstallOps.InstalledExePath)) return ServiceUiState.NeedUpdate;
+
+        return st == ServiceState.Running ? ServiceUiState.Installed : ServiceUiState.NeedInstall;
+    }
+
+    /// <summary>当前程序和系统目录里的副本是否为同一构建（先比文件版本，再比带 commit 的信息版本）。</summary>
+    private static bool IsSameBuild(string copyPath)
+    {
+        try
+        {
+            if (!File.Exists(copyPath)) return false;
+
+            var self = System.Diagnostics.FileVersionInfo.GetVersionInfo(AppPaths.ExePath);
+            var copy = System.Diagnostics.FileVersionInfo.GetVersionInfo(copyPath);
+
+            if (!string.Equals(self.FileVersion, copy.FileVersion, StringComparison.OrdinalIgnoreCase)) return false;
+
+            // 版本号没变但 commit 变了（开发期间反复构建时很常见）：再比一次信息版本
+            return string.Equals(self.ProductVersion, copy.ProductVersion, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            // 读不到版本信息（文件被锁、权限异常）时按“需更新”处理，重装一次即可
+            return false;
+        }
+    }
 }
 
 internal static class PortUtil
@@ -389,7 +435,7 @@ internal static class InstallOps
     {
         if (!IsAdmin())
         {
-            log("错误：需要管理员权限，请从界面点“安装 / 更新自启服务”或右键以管理员身份运行 --install。");
+            log("错误：需要管理员权限，请从界面点“安装服务”或右键以管理员身份运行 --install。");
             return false;
         }
 
@@ -463,6 +509,9 @@ internal static class InstallOps
     /// <summary>服务目录：%WINDIR%\AIniceCtrlService（安装时放程序副本，卸载时整个删掉）。</summary>
     private static string WindowsServiceDir => Path.Combine(
         Environment.GetEnvironmentVariable("WINDIR") ?? @"C:\Windows", "AIniceCtrlService");
+
+    /// <summary>服务实际运行的那份副本，界面读它来判断是否与当前程序同一构建。</summary>
+    public static string InstalledExePath => Path.Combine(WindowsServiceDir, "AIniceCtrl.exe");
 
     /// <summary>
     /// 把当前 exe 复制到系统目录，服务指向这份副本。

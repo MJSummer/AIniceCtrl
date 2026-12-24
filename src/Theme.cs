@@ -35,4 +35,8 @@ internal static class Theme
 
     public static readonly Color SelectionBg = Color.FromArgb(0xE8, 0xF1, 0xFA);
     public static readonly Color GridDivider = Color.FromArgb(0xEC, 0xEC, 0xEC);
+
+    // 开关（关态）：WinUI 3 浅色主题下是浅灰轨道 + 深灰描边与滑块；开态直接用 Accent
+    public static readonly Color ToggleOffTrack = Color.FromArgb(0xE5, 0xE5, 0xE5);
+    public static readonly Color ToggleOffBorder = Color.FromArgb(0x8A, 0x8A, 0x8A);
 }
